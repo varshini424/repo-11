@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>🔐 SecureVault - Password Manager</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background-color: #0d1117;
+      color: #c9d1d9;
+      margin: 0;
+      padding: 0;
+      text-align: center;
+    }
+
+    h1 {
+      margin-top: 20px;
+    }
+
+    .container {
+      max-width: 600px;
+      margin: auto;
+      padding: 20px;
+    }
+
+    input, button {
+      padding: 10px;
+      margin: 8px;
+      border: none;
+      border-radius: 5px;
+      font-size: 16px;
+    }
+
+    input {
+      width: 80%;
+      background-color: #161b22;
+      color: #c9d1d9;
+    }
+
+    button {
+      background-color: #238636;
+      color: white;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background-color: #2ea043;
+    }
+
+    .entry {
+      background-color: #161b22;
+      margin: 10px 0;
+      padding: 10px;
+      border-radius: 5px;
+      text-align: left;
+    }
+
+    .hidden {
+      display: none;
+    }
+
+    .danger {
+      background-color: #da3633;
+    }
+
+    .danger:hover {
+      background-color: #f85149;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🔐 SecureVault</h1>
+
+    <div id="login">
+      <input type="password" id="masterPassword" placeholder="Enter Master Password">
+      <br>
+      <button onclick="unlockVault()">Unlock Vault</button>
+    </div>
+
+    <div id="vault" class="hidden">
+      <h2>Your Vault</h2>
+      <input type="text" id="site" placeholder="Site (e.g. Gmail)">
+      <input type="text" id="username" placeholder="Username">
+      <input type="password" id="password" placeholder="Password">
+      <br>
+      <button onclick="addEntry()">Add Entry</button>
+      <button class="danger" onclick="clearVault()">Clear Vault</button>
+      <hr>
+      <div id="entries"></div>
+    </div>
+  </div>
+
+  <script>
+    let vaultData = [];
+    let encryptionKey = null;
+
+    async function getKeyFromPassword(password) {
+      const encoder = new TextEncoder();
+      const keyMaterial = await window.crypto.subtle.importKey(
+        "raw", encoder.encode(password), { name: "PBKDF2" }, false, ["deriveKey"]
+      );
+      return window.crypto.subtle.deriveKey(
+        {
+          name: "PBKDF2",
+          salt: encoder.encode("static_salt"),
+          iterations: 100000,
+          hash: "SHA-256"
+        },
+        keyMaterial,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"]
+      );
+    }
+
+    async function encryptData(data, key) {
+      const encoder = new TextEncoder();
+      const iv = window.crypto.getRandomValues(new Uint8Array(12));
+      const encrypted = await window.crypto.subtle.encrypt(
+        { name: "AES-GCM", iv: iv },
+        key,
+        encoder.encode(data)
+      );
+      return {
+        iv: Array.from(iv),
+        data: Array.from(new Uint8Array(encrypted))
+      };
+    }
+
+    async function decryptData(encrypted, key) {
+      const iv = new Uint8Array(encrypted.iv);
+      const data = new Uint8Array(encrypted.data);
+      const decrypted = await window.crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: iv },
+        key,
+        data
+      );
+      const decoder = new TextDecoder();
+      return decoder.decode(decrypted);
+    }
+
+    async function unlockVault() {
+      const password = document.getElementById("masterPassword").value;
+      if (!password) {
+        alert("Enter master password.");
+        return;
+      }
+
+      encryptionKey = await getKeyFromPassword(password);
+
+      // Try to decrypt entries
+      const saved = localStorage.getItem("securevault");
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          vaultData = [];
+          for (const entry of parsed) {
+            const site = await decryptData(entry.site, encryptionKey);
+            const username = await decryptData(entry.username, encryptionKey);
+            const password = await decryptData(entry.password, encryptionKey);
+            vaultData.push({ site, username, password });
+          }
+        } catch (e) {
+          alert("Incorrect master password.");
+          return;
+        }
+      }
+
+      document.getElementById("login").classList.add("hidden");
+      document.getElementById("vault").classList.remove("hidden");
+      renderEntries();
+    }
+
+    async function addEntry() {
+      const site = document.getElementById("site").value;
+      const username = document.getElementById("username").value;
+      const password = document.getElementById("password").value;
+      if (!site || !username || !password) {
+        alert("Please fill in all fields.");
+        return;
+      }
+
+      const encryptedSite = await encryptData(site, encryptionKey);
+      const encryptedUser = await encryptData(username, encryptionKey);
+      const encryptedPass = await encryptData(password, encryptionKey);
+
+      const saved = JSON.parse(localStorage.getItem("securevault") || "[]");
+      saved.push({
+        site: encryptedSite,
+        username: encryptedUser,
+        password: encryptedPass
+      });
+      localStorage.setItem("securevault", JSON.stringify(saved));
+
+      vaultData.push({ site, username, password });
+      renderEntries();
+
+      document.getElementById("site").value = "";
+      document.getElementById("username").value = "";
+      document.getElementById("password").value = "";
+    }
+
+    function renderEntries() {
+      const container = document.getElementById("entries");
+      container.innerHTML = "";
+      vaultData.forEach((entry, index) => {
+        const div = document.createElement("div");
+        div.className = "entry";
+        div.innerHTML = `
+          <strong>${entry.site}</strong><br>
+          👤 ${entry.username}<br>
+          🔒 <input type="password" value="${entry.password}" id="pass-${index}" readonly>
+          <button onclick="toggleVisibility(${index})">👁️</button>
+          <button onclick="copyToClipboard('${entry.password}')">📋 Copy</button>
+          <button class="danger" onclick="deleteEntry(${index})">🗑️ Delete</button>
+        `;
+        container.appendChild(div);
+      });
+    }
+
+    function toggleVisibility(index) {
+      const input = document.getElementById(`pass-${index}`);
+      input.type = input.type === "password" ? "text" : "password";
+    }
+
+    function copyToClipboard(text) {
+      navigator.clipboard.writeText(text).then(() => {
+        alert("Password copied to clipboard.");
+      });
+    }
+
+    function deleteEntry(index) {
+      if (!confirm("Delete this entry?")) return;
+
+      vaultData.splice(index, 1);
+
+      // Re-encrypt and save
+      Promise.all(
+        vaultData.map(async e => ({
+          site: await encryptData(e.site, encryptionKey),
+          username: await encryptData(e.username, encryptionKey),
+          password: await encryptData(e.password, encryptionKey)
+        }))
+      ).then(encrypted => {
+        localStorage.setItem("securevault", JSON.stringify(encrypted));
+        renderEntries();
+      });
+    }
+
+    function clearVault() {
+      if (confirm("Are you sure you want to clear your vault?")) {
+        localStorage.removeItem("securevault");
+        vaultData = [];
+        renderEntries();
+      }
+    }
+  </script>
+</body>
+</html>
